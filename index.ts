@@ -2,8 +2,9 @@
  * Fusion — the server part.
  *
  * Two models share one OpenCode session: a strong one that reads, plans and reviews (the Lead) and a cheaper one
- * that does every edit and every command (the Fellow). A third agent on the cheaper model, the scout, looks things up
- * in a child session and sends back a short report. OpenCode itself is not changed.
+ * that does every edit and every command (the Fellow). A third agent, the scout, looks things up in a child session and
+ * sends back a short report; it runs on the Fellow's model unless it is given one of its own. OpenCode itself is not
+ * changed.
  *
  * Implements:
  * - Strict PLAN-mode upper-bound allowlist permissions (never weakens stricter existing rules) + runtime guards
@@ -170,6 +171,8 @@ interface PermissionRule {
 interface PluginOptions {
   leadModel?: string;
   fellowModel?: string;
+  // The scout's own model. Without one it runs on the Fellow's model of the session that starts it.
+  scoutModel?: string;
   maxConsecutiveFailures?: number;
   maxFellowSteps?: number;
   maxHandoffsPerTurn?: number;
@@ -200,6 +203,7 @@ interface FusionSettings {
   modeName?: string;
   leadModel?: string;
   fellowModel?: string;
+  scoutModel?: string;
   defaultMode?: boolean;
 }
 
@@ -243,6 +247,8 @@ function cleanSettings(raw: unknown): FusionSettings {
   if (lead) out.leadModel = formatModelRef(lead);
   const fellow = parseModelRef(data.fellowModel);
   if (fellow) out.fellowModel = formatModelRef(fellow);
+  const scout = parseModelRef(data.scoutModel);
+  if (scout) out.scoutModel = formatModelRef(scout);
   if (typeof data.defaultMode === "boolean") out.defaultMode = data.defaultMode;
   return out;
 }
@@ -1621,9 +1627,10 @@ const RPC_SETTINGS_VALUES_SCHEMA = {
     modeName: { type: "string" },
     leadModel: { type: "string" },
     fellowModel: { type: "string" },
+    scoutModel: { type: "string" },
     defaultMode: { type: "boolean" },
   },
-  required: ["modeName", "leadModel", "fellowModel", "defaultMode"],
+  required: ["modeName", "leadModel", "fellowModel", "scoutModel", "defaultMode"],
   additionalProperties: false,
 } as const;
 
@@ -1639,10 +1646,11 @@ const RPC_SETTINGS_SCHEMA = {
         modeName: { type: "boolean" },
         leadModel: { type: "string" },
         fellowModel: { type: "string" },
+        scoutModel: { type: "string" },
         defaultMode: { type: "boolean" },
         all: { type: "boolean" },
       },
-      required: ["modeName", "leadModel", "fellowModel", "defaultMode", "all"],
+      required: ["modeName", "leadModel", "fellowModel", "scoutModel", "defaultMode", "all"],
       additionalProperties: false,
     },
     models: {
@@ -1780,6 +1788,7 @@ export default {
     const offPlanFilesLimit = normalizePositiveInt(rawOptions.offPlanFilesLimit, DEFAULT_OFF_PLAN_FILES_LIMIT);
     const optionLeadModel = parseModelRef(rawOptions.leadModel);
     const optionFellowModel = parseModelRef(rawOptions.fellowModel);
+    const optionScoutModel = parseModelRef(rawOptions.scoutModel);
 
     const leadAllowedTools = new Set<string>([
       ...BASE_LEAD_ALLOWLIST,
@@ -1868,7 +1877,7 @@ export default {
       });
 
       editor.update(AGENT.scout, (agent: any) => {
-        // Reached through the host's `subagent` tool: a child session of its own, on the Fellow's model.
+        // Reached through the host's `subagent` tool: a child session of its own, on its own model or the Fellow's.
         agent.mode = "subagent";
         agent.hidden = false;
         agent.name = AGENT.scout.charAt(0).toUpperCase() + AGENT.scout.slice(1);
@@ -1878,17 +1887,34 @@ export default {
         if (!String(agent.system ?? "").includes(SCOUT_PROMPT)) {
           agent.system = agent.system ? `${agent.system}\n\n${SCOUT_PROMPT}` : SCOUT_PROMPT;
         }
-        const savedFellow = parseModelRef(settings.fellowModel);
-        if (optionFellowModel) {
-          agent.model = optionFellowModel;
+        if (optionScoutModel) {
+          agent.model = optionScoutModel;
         } else if (!normalizeModelRef(agent.model) || sameModelRef(normalizeModelRef(agent.model), appliedModel.scout)) {
-          appliedModel.scout = savedFellow;
-          if (savedFellow) agent.model = savedFellow;
+          const savedScout = scoutModelByDefault();
+          appliedModel.scout = savedScout;
+          if (savedScout) agent.model = savedScout;
           else delete agent.model;
         }
         agent.permissions = buildScoutPermissions(Array.isArray(agent.permissions) ? agent.permissions : []);
       });
     });
+
+    // What is put on the scout agent: its own saved model, else the Fellow's as configured. It serves callers that name
+    // no model; Lead's calls name one each time (see `execute.before`).
+    function scoutModelByDefault(): ModelRef | undefined {
+      return parseModelRef(settings.scoutModel) ?? optionFellowModel ?? parseModelRef(settings.fellowModel);
+    }
+
+    // The scout's own model and where it comes from: the plugin option, the scout's entry in the configuration, or the
+    // saved setting. No model means it runs on the Fellow's model of the session that starts it.
+    async function scoutModelInForce(): Promise<{ model?: ModelRef; pinned: "" | "option" | "config" }> {
+      if (optionScoutModel) return { model: optionScoutModel, pinned: "option" };
+      const res = await ctx.agent.get({ agentID: AGENT.scout }).catch(() => undefined);
+      const onAgent = normalizeModelRef((res?.data ?? res)?.model);
+      // OpenCode applies the configuration after this plugin has built the agent: any other model came from there.
+      if (onAgent && !sameModelRef(onAgent, scoutModelByDefault())) return { model: onAgent, pinned: "config" };
+      return { model: parseModelRef(settings.scoutModel), pinned: "" };
+    }
 
     let cachedConfiguredRoleModels: { value: RoleModels; expiresAt: number } | undefined;
 
@@ -2973,9 +2999,13 @@ export default {
                 `Lead starts one kind of subagent only: \`${AGENT.scout}\`, for looking things up. ${asked ? `"${asked}" is not it. ` : ""}Work that changes something goes to Fellow with handoff_to_fellow.`,
               );
             }
-            // The scout runs on this session's Fellow model, also when that was chosen for this session only.
-            const fellowModel = state.roleModels.fellow ?? (await resolveConfiguredRoleModels()).fellow;
-            if (fellowModel && !followUp) input.model = formatModelRef(fellowModel);
+            // The scout runs on its own model when it has one, otherwise on this session's Fellow model (also when that
+            // was chosen for this session only).
+            if (!followUp) {
+              const scoutModel =
+                (await scoutModelInForce()).model ?? state.roleModels.fellow ?? (await resolveConfiguredRoleModels()).fellow;
+              if (scoutModel) input.model = formatModelRef(scoutModel);
+            }
             if (typeof input.prompt === "string" && !followUp) input.prompt = `${input.prompt}\n\n${scoutTaskFooter()}`;
             if (event?.id) inFlightCallEpoch.set(callKey(sessionID, String(event.id)), state.epoch);
             return;
@@ -3551,6 +3581,7 @@ export default {
     async function settingsSnapshot(includeModels: boolean) {
       const configured = await resolveConfiguredRoleModels(true);
       const pinnedModel = await pinnedModels();
+      const scout = await scoutModelInForce();
       return {
         settingsFile: settingsFile ?? "",
         // What is saved. An empty string means "not chosen".
@@ -3558,13 +3589,16 @@ export default {
           modeName: settings.modeName ?? "",
           leadModel: settings.leadModel ?? "",
           fellowModel: settings.fellowModel ?? "",
+          scoutModel: settings.scoutModel ?? "",
           defaultMode: settings.defaultMode === true,
         },
-        // What is in force here, after the configuration had its say.
+        // What is in force here, after the configuration had its say. An empty `scoutModel`: the scout runs on the
+        // Fellow's model.
         effective: {
           modeName: modeNameInForce,
           leadModel: configured.lead ? formatModelRef(configured.lead) : "",
           fellowModel: configured.fellow ? formatModelRef(configured.fellow) : "",
+          scoutModel: scout.model ? formatModelRef(scout.model) : "",
           defaultMode: optionDefaultMode ?? settings.defaultMode ?? false,
         },
         // Which values the configuration fixes, so a client can show them as not changeable here.
@@ -3572,6 +3606,7 @@ export default {
           modeName: optionModeName !== undefined,
           leadModel: pinnedModel.lead,
           fellowModel: pinnedModel.fellow,
+          scoutModel: scout.pinned,
           defaultMode: optionDefaultMode !== undefined,
           all: settingsFile === undefined,
         },
@@ -3663,6 +3698,7 @@ export default {
                   modeName: { type: "string" },
                   leadModel: { type: "string" },
                   fellowModel: { type: "string" },
+                  scoutModel: { type: "string" },
                   defaultMode: { type: "boolean" },
                   sessionID: { type: "string" },
                 },
@@ -3731,6 +3767,7 @@ export default {
             modeName?: string;
             leadModel?: string;
             fellowModel?: string;
+            scoutModel?: string;
             defaultMode?: boolean;
             sessionID?: string;
           }) {
@@ -3755,11 +3792,14 @@ export default {
                 next.modeName = name;
               }
             }
-            const choices =
-              typeof input.leadModel === "string" || typeof input.fellowModel === "string" ? await listModelChoices() : [];
+            const choices = [input.leadModel, input.fellowModel, input.scoutModel].some((value) => typeof value === "string")
+              ? await listModelChoices()
+              : [];
+            // The scout is not a role of the session: its model is read when Lead starts one, so there is nothing to apply.
             for (const [key, role] of [
               ["leadModel", "lead"],
               ["fellowModel", "fellow"],
+              ["scoutModel", undefined],
             ] as const) {
               const value = input[key];
               if (typeof value !== "string") continue;
@@ -3775,7 +3815,7 @@ export default {
                 return refuse(`Model ${parsed.providerID}/${parsed.id} has no variant "${parsed.variant}".`);
               }
               next[key] = formatModelRef(parsed);
-              changedRoles.push({ role, model: parsed });
+              if (role) changedRoles.push({ role, model: parsed });
             }
             if (typeof input.defaultMode === "boolean") next.defaultMode = input.defaultMode;
 

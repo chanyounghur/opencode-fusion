@@ -222,9 +222,9 @@ test("real opencode serve: the mode and its agents, settings, role switching, >>
     // 3. Settings: nothing chosen, nothing fixed by the configuration.
     const settings = await rpc(server, "getSettings", {});
     assert.deepEqual(settings.agents, { lead: "fusion", fellow: "fellow" });
-    assert.deepEqual(settings.saved, { modeName: "", leadModel: "", fellowModel: "", defaultMode: false });
+    assert.deepEqual(settings.saved, { modeName: "", leadModel: "", fellowModel: "", scoutModel: "", defaultMode: false });
     assert.equal(settings.effective.modeName, "Fusion");
-    assert.deepEqual(settings.pinned, { modeName: false, leadModel: "", fellowModel: "", defaultMode: false, all: false });
+    assert.deepEqual(settings.pinned, { modeName: false, leadModel: "", fellowModel: "", scoutModel: "", defaultMode: false, all: false });
     assert.equal(path.resolve(settings.settingsFile), path.resolve(fixture.settingsFile));
     assert.equal(settings.error, "");
 

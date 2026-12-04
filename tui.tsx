@@ -2,8 +2,8 @@
 /**
  * Fusion — the TUI part.
  *
- * Adds `/fusion-settings`: a menu where the user picks the Lead and Fellow models from the models OpenCode really has,
- * names the mode, and chooses whether OpenCode starts in it. Nothing is kept here: every value is read from and saved
+ * Adds `/fusion-settings`: a menu where the user picks the Lead, Fellow and Scout models from the models OpenCode really
+ * has, names the mode, and chooses whether OpenCode starts in it. Nothing is kept here: every value is read from and saved
  * through the server part (`index.ts`, RPC `fusion`), so any other client of the same server sees the same settings.
  *
  * Also shows both models under the prompt of a Fusion session ("Lead … · Fellow …"), the one at work in full colour.
@@ -20,6 +20,8 @@ interface SettingsValues {
   modeName: string;
   leadModel: string;
   fellowModel: string;
+  // Empty: the scout runs on the Fellow's model.
+  scoutModel: string;
   defaultMode: boolean;
 }
 
@@ -34,7 +36,7 @@ interface Snapshot {
   settingsFile: string;
   saved: SettingsValues;
   effective: SettingsValues;
-  pinned: { modeName: boolean; leadModel: string; fellowModel: string; defaultMode: boolean; all: boolean };
+  pinned: { modeName: boolean; leadModel: string; fellowModel: string; scoutModel: string; defaultMode: boolean; all: boolean };
   models: ModelChoice[];
   agents: { lead: string; fellow: string };
   restartNeeded: boolean;
@@ -42,6 +44,8 @@ interface Snapshot {
 }
 
 type Role = "lead" | "fellow";
+// The models `/fusion-settings` chooses: the session's two roles and the scout.
+type ModelSlot = Role | "scout";
 
 interface ModelRef {
   providerID: string;
@@ -52,8 +56,23 @@ interface ModelRef {
 // Below this width the line under the prompt is left to OpenCode's own path and shortcuts.
 const MIN_WIDTH_FOR_ROLE_MODELS = 100;
 
-const ROLE_KEY: Record<Role, "leadModel" | "fellowModel"> = { lead: "leadModel", fellow: "fellowModel" };
-const ROLE_LABEL: Record<Role, string> = { lead: "Lead", fellow: "Fellow" };
+const MODEL_KEY: Record<ModelSlot, "leadModel" | "fellowModel" | "scoutModel"> = {
+  lead: "leadModel",
+  fellow: "fellowModel",
+  scout: "scoutModel",
+};
+const MODEL_LABEL: Record<ModelSlot, string> = { lead: "Lead", fellow: "Fellow", scout: "Scout" };
+// What happens when no model is chosen, as a menu row says it.
+const UNSET_MEANS: Record<ModelSlot, string> = {
+  lead: "화면에서 고른 모델을 써요",
+  fellow: "Fellow에게 맡길 수 없어요",
+  scout: "Fellow 모델을 써요",
+};
+const UNSET_FOOTER: Record<ModelSlot, string> = {
+  lead: "정하지 않음 · 화면에서 고른 모델",
+  fellow: "정하지 않음",
+  scout: "정하지 않음 · Fellow 모델",
+};
 
 function debug(label: string, value: unknown) {
   const file = process.env.FUSION_TUI_DEBUG;
@@ -205,9 +224,9 @@ export default {
       return { ...next, models: snapshot.models };
     }
 
-    async function pickModel(snapshot: Snapshot, role: Role): Promise<Snapshot> {
-      const key = ROLE_KEY[role];
-      const label = ROLE_LABEL[role];
+    async function pickModel(snapshot: Snapshot, slot: ModelSlot): Promise<Snapshot> {
+      const key = MODEL_KEY[slot];
+      const label = MODEL_LABEL[slot];
       const pinned = snapshot.pinned[key];
       if (pinned) {
         await api.ui.dialog.alert({
@@ -237,7 +256,7 @@ export default {
             title: "정하지 않음",
             value: "",
             category: "",
-            footer: role === "lead" ? "화면에서 고른 모델을 써요" : "Fellow에게 맡길 수 없어요",
+            footer: UNSET_MEANS[slot],
           },
           ...snapshot.models.map((m) => ({
             title: m.name,
@@ -308,12 +327,12 @@ export default {
       );
     }
 
-    function modelFooter(snapshot: Snapshot, role: Role): string {
-      const key = ROLE_KEY[role];
+    function modelFooter(snapshot: Snapshot, slot: ModelSlot): string {
+      const key = MODEL_KEY[slot];
       const ref = snapshot.effective[key];
       if (snapshot.pinned[key]) return `${modelLabel(ref, snapshot.models)} · 고정됨`;
       if (ref) return modelLabel(ref, snapshot.models);
-      return role === "lead" ? "정하지 않음 · 화면에서 고른 모델" : "정하지 않음";
+      return UNSET_FOOTER[slot];
     }
 
     async function openSettings() {
@@ -340,6 +359,7 @@ export default {
           options: [
             { title: "Lead 모델", value: "lead", category: "모델", footer: modelFooter(snapshot, "lead") },
             { title: "Fellow 모델", value: "fellow", category: "모델", footer: modelFooter(snapshot, "fellow") },
+            { title: "Scout 모델", value: "scout", category: "모델", footer: modelFooter(snapshot, "scout") },
             {
               title: "모드 이름",
               value: "name",
@@ -359,7 +379,7 @@ export default {
         if (choice === undefined) return;
         last = String(choice);
         try {
-          if (choice === "lead" || choice === "fellow") snapshot = await pickModel(snapshot, choice);
+          if (choice === "lead" || choice === "fellow" || choice === "scout") snapshot = await pickModel(snapshot, choice);
           else if (choice === "name") snapshot = await renameMode(snapshot);
           else if (choice === "default") snapshot = await toggleDefault(snapshot);
         } catch (err) {
@@ -381,7 +401,7 @@ export default {
         {
           id: "fusion.settings",
           title: "Fusion settings",
-          desc: "Lead와 Fellow 모델, 모드 이름을 정해요",
+          desc: "Lead, Fellow, Scout 모델과 모드 이름을 정해요",
           group: "Fusion",
           bind: false,
           palette: true,

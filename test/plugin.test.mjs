@@ -1329,9 +1329,9 @@ test("16. Fusion mode: one more mode under a chosen name, a hidden Fellow, and s
   assert.match(fellow().system, /Fusion FELLOW/);
   assert.equal(mock.getDefaultAgent(), "build");
   const first = await rpc.handlers.getSettings({});
-  assert.deepEqual(first.saved, { modeName: "", leadModel: "", fellowModel: "", defaultMode: false });
-  assert.deepEqual(first.effective, { modeName: "Fusion", leadModel: "", fellowModel: "", defaultMode: false });
-  assert.deepEqual(first.pinned, { modeName: false, leadModel: "", fellowModel: "", defaultMode: false, all: false });
+  assert.deepEqual(first.saved, { modeName: "", leadModel: "", fellowModel: "", scoutModel: "", defaultMode: false });
+  assert.deepEqual(first.effective, { modeName: "Fusion", leadModel: "", fellowModel: "", scoutModel: "", defaultMode: false });
+  assert.deepEqual(first.pinned, { modeName: false, leadModel: "", fellowModel: "", scoutModel: "", defaultMode: false, all: false });
   assert.deepEqual(first.agents, { lead: "fusion", fellow: "fellow" });
   assert.equal(first.restartNeeded, false);
   // Only models that are switched on and can call tools are offered.
@@ -1355,7 +1355,7 @@ test("16. Fusion mode: one more mode under a chosen name, a hidden Fellow, and s
   assert.deepEqual(onDisk(), { leadModel: "claude-agent/opus#high", fellowModel: "deepseek/deepseek-flash" });
   assert.deepEqual(lead().model, { providerID: "claude-agent", id: "opus", variant: "high" });
   assert.deepEqual(fellow().model, { providerID: "deepseek", id: "deepseek-flash" });
-  assert.deepEqual(saved.effective, { modeName: "Fusion", leadModel: "claude-agent/opus#high", fellowModel: "deepseek/deepseek-flash", defaultMode: false });
+  assert.deepEqual(saved.effective, { modeName: "Fusion", leadModel: "claude-agent/opus#high", fellowModel: "deepseek/deepseek-flash", scoutModel: "", defaultMode: false });
   assert.equal(saved.pinned.leadModel, "");
   assert.equal(saved.pinned.fellowModel, "");
   // The rebuild did not pile anything up on the agents.
@@ -1365,6 +1365,35 @@ test("16. Fusion mode: one more mode under a chosen name, a hidden Fellow, and s
   const state = await rpc.handlers.getState({ sessionID: "ses_1" });
   assert.deepEqual(state.roleModels.lead, { providerID: "claude-agent", id: "opus", variant: "high" });
   assert.deepEqual(state.roleModels.fellow, { providerID: "deepseek", id: "deepseek-flash" });
+
+  // The scout runs on the Fellow's model until it is given one of its own, and on that one after.
+  const scout = () => mock.agents.get("scout");
+  let scoutCalls = 0;
+  const startScout = async () => {
+    scoutCalls += 1;
+    const event = { tool: "subagent", agent: "fusion", sessionID: "ses_1", id: `sc_${scoutCalls}`, messageID: `msc_${scoutCalls}`, input: { agent: "scout", description: "Look", prompt: "Find X." } };
+    await mock.toolBeforeHooks[0](event);
+    return event.input.model;
+  };
+  assert.deepEqual(scout().model, { providerID: "deepseek", id: "deepseek-flash" });
+  assert.equal(await startScout(), "deepseek/deepseek-flash");
+  const ownScout = await rpc.handlers.setSettings({ scoutModel: "openai/gpt-6.1-terra-fast#high", sessionID: "ses_1" });
+  assert.equal(ownScout.error, "");
+  assert.deepEqual(onDisk(), { leadModel: "claude-agent/opus#high", fellowModel: "deepseek/deepseek-flash", scoutModel: "openai/gpt-6.1-terra-fast#high" });
+  assert.equal(ownScout.saved.scoutModel, "openai/gpt-6.1-terra-fast#high");
+  assert.equal(ownScout.effective.scoutModel, "openai/gpt-6.1-terra-fast#high");
+  assert.equal(ownScout.pinned.scoutModel, "");
+  assert.deepEqual(scout().model, { providerID: "openai", id: "gpt-6.1-terra-fast", variant: "high" });
+  assert.equal(await startScout(), "openai/gpt-6.1-terra-fast#high");
+  // The scout is not a role of the session: the session's models stay as they were.
+  assert.deepEqual((await rpc.handlers.getState({ sessionID: "ses_1" })).roleModels, state.roleModels);
+  // A model that is not there is refused for the scout too.
+  assert.match((await rpc.handlers.setSettings({ scoutModel: "nope/none" })).error, /not available/);
+  // Cleared, it follows the Fellow again.
+  const scoutCleared = await rpc.handlers.setSettings({ scoutModel: "" });
+  assert.equal(scoutCleared.effective.scoutModel, "");
+  assert.deepEqual(scout().model, { providerID: "deepseek", id: "deepseek-flash" });
+  assert.equal(await startScout(), "deepseek/deepseek-flash");
 
   // A handoff then runs the Fellow, under its own agent id, on the chosen model.
   mock.sessions.get("ses_1").model = { providerID: "claude-agent", id: "opus", variant: "high" };
@@ -1436,8 +1465,22 @@ test("16. Fusion mode: one more mode under a chosen name, a hidden Fellow, and s
   assert.deepEqual(pinned.agents.get("exam").model, { providerID: "openai", id: "gpt-6.2-sol", variant: "medium" });
   assert.deepEqual(pinned.agents.get("worker").model, { providerID: "deepseek", id: "deepseek-flash" });
   const pinnedView = await pinned.rpcRegistrations.get("fusion").handlers.getSettings({});
-  assert.deepEqual(pinnedView.pinned, { modeName: true, leadModel: "option", fellowModel: "config", defaultMode: true, all: false });
-  assert.deepEqual(pinnedView.effective, { modeName: "Exam", leadModel: "openai/gpt-6.2-sol#medium", fellowModel: "deepseek/deepseek-flash", defaultMode: false });
+  assert.deepEqual(pinnedView.pinned, { modeName: true, leadModel: "option", fellowModel: "config", scoutModel: "", defaultMode: true, all: false });
+  assert.deepEqual(pinnedView.effective, { modeName: "Exam", leadModel: "openai/gpt-6.2-sol#medium", fellowModel: "deepseek/deepseek-flash", scoutModel: "", defaultMode: false });
+  // The scout's model, given in the configuration: its own entry, or the plugin option, which wins over that.
+  pinned.agents.get("scout").model = { providerID: "openai", id: "gpt-6.2-sol" };
+  await pinned.ctx.agent.reload();
+  const scoutInConfig = await pinned.rpcRegistrations.get("fusion").handlers.getSettings({});
+  assert.equal(scoutInConfig.pinned.scoutModel, "config");
+  assert.equal(scoutInConfig.effective.scoutModel, "openai/gpt-6.2-sol");
+  const scoutOption = install({ scoutModel: "claude-agent/opus#max" });
+  const cleanupScoutOption = await plugin.setup(scoutOption.ctx);
+  scoutOption.agents.get("scout").model = { providerID: "openai", id: "gpt-6.2-sol" };
+  await scoutOption.ctx.agent.reload();
+  assert.deepEqual(scoutOption.agents.get("scout").model, { providerID: "claude-agent", id: "opus", variant: "max" });
+  const scoutOptionView = await scoutOption.rpcRegistrations.get("fusion").handlers.getSettings({});
+  assert.equal(scoutOptionView.pinned.scoutModel, "option");
+  assert.equal(scoutOptionView.effective.scoutModel, "claude-agent/opus#max");
   assert.equal(pinnedView.saved.leadModel, "claude-agent/opus#high");
   assert.equal(pinnedView.restartNeeded, false);
 
@@ -1457,7 +1500,7 @@ test("16. Fusion mode: one more mode under a chosen name, a hidden Fellow, and s
   await mock.sessionContextHooks[0](asFusion);
   assert.equal(Object.keys(asFusion.tools).length, 6);
 
-  await Promise.all([cleanup?.(), cleanupRestarted?.(), cleanupSecond?.(), cleanupPinned?.(), cleanupOff?.()]);
+  await Promise.all([cleanup?.(), cleanupRestarted?.(), cleanupSecond?.(), cleanupPinned?.(), cleanupScoutOption?.(), cleanupOff?.()]);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1608,7 +1651,7 @@ test("17. Lead reads and Fellow acts: read-only shell for Lead, a small job hand
   await cleanup?.();
 });
 
-test("18. the scout: lookups run in a child session through the host's subagent tool, on the Fellow's model, without changing the project", async () => {
+test("18. the scout: lookups run in a child session through the host's subagent tool, on the Fellow's model unless it has its own, without changing the project", async () => {
   const mock = createMockOpenCode({ leadModel: "claude-agent/claude-opus-4-6", fellowModel: "openai/gpt-6.2-sol#high" });
   const cleanup = await plugin.setup(mock.ctx);
   const before = mock.toolBeforeHooks[0];
@@ -1647,6 +1690,12 @@ test("18. the scout: lookups run in a child session through the host's subagent 
   const followUp = await call("subagent", { sessionID: "ses_child", prompt: "Also check the linked ticket." });
   assert.equal(followUp.input.prompt, "Also check the linked ticket.");
   assert.equal(followUp.input.model, undefined);
+  // A model of its own in the scout's entry of the configuration is used in place of the Fellow's.
+  scout.model = { providerID: "deepseek", id: "deepseek-chat" };
+  await mock.ctx.agent.reload();
+  assert.deepEqual(scout.model, { providerID: "deepseek", id: "deepseek-chat" });
+  const onItsOwn = await call("subagent", { agent: "scout", description: "Read the log", prompt: "Read the log at Y." });
+  assert.equal(onItsOwn.input.model, "deepseek/deepseek-chat");
 
   // The scout's own calls, in its child session: looking is open, changing the repository is not.
   const asScout = (command) => call("shell", { command }, "scout", "ses_child");

@@ -4,7 +4,7 @@
 
 - **Lead**: 강한 모델. 코드를 읽고, 계획을 세우고, 결과를 검토합니다. 파일을 고치거나 명령을 실행하지 않습니다.
 - **Fellow**: 싼 모델. 수정과 실행을 전부 합니다. 구현, 테스트, 커밋, 배포 같은 일이 모두 여기 해당합니다.
-- **Scout**: Fellow와 같은 싼 모델. 찾아보는 일만 합니다. 별도 세션에서 조사하고 짧은 보고만 돌려줍니다.
+- **Scout**: 찾아보는 일만 합니다. 별도 세션에서 조사하고 짧은 보고만 돌려줍니다. 모델을 따로 정하지 않으면 Fellow와 같은 모델을 씁니다.
 
 비싼 모델은 생각하는 데만 쓰고, 손이 가는 일은 싼 모델에게 맡기자는 것입니다.
 
@@ -92,7 +92,7 @@ opencode plugin remove git+https://github.com/chanyounghur/opencode-fusion.git
 
 1. 프로젝트 폴더에서 `opencode`를 엽니다.
 2. `shift+tab`을 눌러 모드를 **Fusion**으로 바꿉니다.
-3. `/fusion-settings`를 입력해 Lead 모델과 Fellow 모델을 고릅니다. 한 번 고르면 모든 프로젝트에 적용됩니다.
+3. `/fusion-settings`를 입력해 Lead 모델과 Fellow 모델을 고릅니다. 한 번 고르면 모든 프로젝트에 적용됩니다. Scout 모델은 고르지 않으면 Fellow 모델을 따라갑니다.
 4. 평소처럼 요청합니다.
 
 모델이 목록에 없으면 먼저 OpenCode에서 제공자를 연결하세요(`/connect`).
@@ -108,7 +108,7 @@ opencode plugin remove git+https://github.com/chanyounghur/opencode-fusion.git
 | Fellow가 일하는 중에 방향 바꾸기 | 그냥 말을 겁니다. Lead가 받아서 다시 계획합니다. |
 | Fellow에게 바로 한마디 하기 | 메시지를 `>>`로 시작합니다. |
 | Lead와 Fellow 모델 보기 | Fusion 세션에서는 입력창 아래 줄에 `Lead … · Fellow …`가 나옵니다. 지금 일하는 쪽이 밝게 보입니다. 화면이 좁으면(100칸 미만) 숨깁니다. |
-| 모델 바꾸기 | `/fusion-settings`. 바로 적용됩니다. |
+| 모델 바꾸기 | `/fusion-settings`. 바로 적용됩니다. Scout 모델은 다음에 띄우는 Scout부터 적용됩니다. |
 | 모드 이름 바꾸기 | `/fusion-settings`. OpenCode를 다시 열면 바뀝니다. 영문자, 숫자, `-`만 쓸 수 있습니다. |
 | OpenCode를 Fusion 모드로 시작하기 | `/fusion-settings`에서 켭니다. |
 | 모드 색 바꾸기 | `opencode.json`에 `"agents": { "fusion": { "color": "#3b82f6" } }`처럼 적습니다. |
@@ -136,7 +136,7 @@ opencode run --standalone --agent fusion "요청"
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
-| `leadModel`, `fellowModel` | 없음 | 모델을 고정합니다. `제공자/모델` 또는 `제공자/모델#생각깊이`. |
+| `leadModel`, `fellowModel`, `scoutModel` | 없음 | 모델을 고정합니다. `제공자/모델` 또는 `제공자/모델#생각깊이`. `scoutModel`이 없으면 Scout는 그 세션의 Fellow 모델을 씁니다. `opencode.json`의 `"agents": { "scout": { "model": … } }`로 정해도 됩니다. |
 | `modeName` | `Fusion` | 모드 이름. |
 | `defaultMode` | `false` | OpenCode를 이 모드로 시작합니다. |
 | `runChecks` | `true` | 플러그인이 계획의 검사 명령을 직접 돌립니다. 검사 명령은 확인만 해야 합니다. 무언가를 바꾸는 명령은 받지 않습니다. |
